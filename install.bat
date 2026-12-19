@@ -1,5 +1,8 @@
 @echo off
-rem SREAvatar install (Windows): conda env -> pip requirements -> CUDA extensions built for this PC's GPU.
+rem SRE-Avatar install (Windows): conda env, then install.py inside it. Arguments go to install.py:
+rem     install.bat                   full pipeline (preprocess, avatar training, viewer)
+rem     install.bat --viewer_only     only the viewer
+rem     install.bat --steps check     see: python install.py --help
 rem Needs conda, git, Visual Studio Build Tools (C++) and CUDA Toolkit 12.8.
 rem Env name: %SREAVATAR_ENV% (default "sreavatar"); created with Python 3.10 if missing.
 rem Works from Anaconda Prompt, plain cmd or a double-click: conda is looked up in the usual install dirs
@@ -29,11 +32,10 @@ call conda activate %SREAVATAR_ENV% 2>nul || (
 )
 echo using conda env: %CONDA_DEFAULT_ENV%
 
-python -m pip install -r "%~dp0requirements.txt" || (echo pip install failed & goto :fail)
-call "%~dp0build_cuda_ext_win.bat" || (echo CUDA extension build failed & goto :fail)
+python "%~dp0install.py" %* || (echo install.py did not finish cleanly: see the messages above & goto :fail)
 
 echo.
-echo install done. Run the viewer with:  conda activate %SREAVATAR_ENV% ^& cd main ^& python viewer.py
+echo install done. Next:  conda activate %SREAVATAR_ENV%
 pause
 endlocal
 exit /b 0

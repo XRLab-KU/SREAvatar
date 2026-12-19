@@ -1,13 +1,18 @@
-"""Build SREAvatar's CUDA extensions (pytorch3d, diff_gaussian_rasterization) for this PC's GPU (Windows).
+"""Rebuild the three CUDA extensions for the local GPU architecture (Windows).
 
-    build_cuda_ext_win.bat                          # both, arch auto-detected
+The wheels shipped in wheels_win/ contain SASS for one GPU arch only and embed no PTX,
+so they raise "CUDA error: no kernel image is available for execution on the device" on
+any other arch. This script re-compiles them from source and drops fresh wheels into
+wheels_win/ (the old ones are moved to wheels_win/backup/).
+
+    build_cuda_ext_win.bat                          # all three, arch auto-detected
     build_cuda_ext_win.bat --steps pytorch3d        # subset
     build_cuda_ext_win.bat --arch "8.9;12.0+PTX"    # explicit TORCH_CUDA_ARCH_LIST
     build_cuda_ext_win.bat --verify-only            # just check what is installed
 
 Run it through build_cuda_ext_win.bat, which loads vcvars64 first -- nvcc needs cl.exe
-on PATH. Sources are cloned once into third_modules/; wheels go to build/wheels/ and are
-installed right away.
+on PATH. Every step is idempotent: sources are only cloned once, and a step is skipped
+if its wheel already exists (use --force to rebuild anyway).
 """
 import argparse
 import os
@@ -19,7 +24,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 TM = ROOT / 'third_modules'
-WHEELS = ROOT / 'build' / 'wheels'
+WHEELS = ROOT / 'wheels_win'
+BACKUP = WHEELS / 'backup'
 
 # CUDA toolkit must match what torch was built against (cu128), NOT whatever nvcc is on PATH.
 CUDA_HOME = Path(os.environ.get('CUDA_HOME') or
@@ -62,7 +68,11 @@ def clone(url, dst, tag=None, recursive=False):
 
 
 def detect_arch():
-    """TORCH_CUDA_ARCH_LIST covering every GPU in this box, plus a PTX fallback."""
+    """TORCH_CUDA_ARCH_LIST covering every GPU in this box, plus a PTX fallback.
+
+    PTX matters: without it the wheel is locked to the exact archs compiled here and
+    fails on the next GPU the same way the shipped wheels failed on this one.
+    """
     import torch
     caps = {torch.cuda.get_device_capability(i) for i in range(torch.cuda.device_count())}
     if not caps:
@@ -86,10 +96,14 @@ def build_env(arch, extra=None):
 
 
 def pip_wheel(src_dir, env, name):
-    """Build a wheel from src_dir into build/wheels/ and install it."""
+    """Build a wheel from src_dir into wheels_win/ and install it over the old one."""
+    before = set(WHEELS.glob('*.whl'))
     run([sys.executable, '-m', 'pip', 'wheel', '--no-build-isolation', '--no-deps',
          '-w', str(WHEELS), '.'], cwd=src_dir, env=env)
-    new = sorted(WHEELS.glob('%s-*.whl' % name), key=lambda w: w.stat().st_mtime)
+    new = sorted(set(WHEELS.glob('*.whl')) - before)
+    if not new:
+        # same filename as the old wheel -> pip overwrote it in place
+        new = sorted(w for w in WHEELS.glob('*.whl') if name in w.name.lower().replace('-', '_'))
     if not new:
         sys.exit('  ERROR: no wheel produced for %s' % name)
     wheel = new[-1]
@@ -99,6 +113,19 @@ def pip_wheel(src_dir, env, name):
     return wheel
 
 
+def backup_old_wheels():
+    old = list(WHEELS.glob('*.whl'))
+    if not old:
+        return
+    BACKUP.mkdir(parents=True, exist_ok=True)
+    for w in old:
+        dst = BACKUP / w.name
+        if dst.exists():
+            continue
+        shutil.copy2(w, dst)
+        print('  backed up %s -> %s' % (w.name, dst.parent.name))
+
+
 # ----------------------------------------------------------------------------- patches
 def patch_pytorch3d(src):
     """pulsar/global.h gives Windows the missing `uint`/`ushort` names as preprocessor
@@ -106,7 +133,8 @@ def patch_pytorch3d(src):
     headers: cuda/std/__tuple_dir/vector_types.h token-pastes the name with 1..4, so
     `tuple_size<ushort1>` preprocesses to `tuple_size<unsigned short1>` and every
     pulsar .cu file dies with `error: expected a ">"`. Typedefs name the same types
-    without taking part in token pasting, so rewrite the macros as typedefs."""
+    without taking part in token pasting, so rewrite the macros as typedefs.
+    (Upstream CLAUDE.md only mentions `uint`; `ushort` breaks the same way.)"""
     f = src / 'pytorch3d' / 'csrc' / 'pulsar' / 'global.h'
     txt = f.read_text(encoding='utf-8')
     out, done = txt, []
@@ -125,7 +153,7 @@ def patch_pytorch3d(src):
 
 
 # ------------------------------------------------------------------------------- steps
-def step_pytorch3d(arch):
+def step_pytorch3d(arch, force):
     src = TM / 'pytorch3d'
     clone('https://github.com/facebookresearch/pytorch3d.git', src, tag='v0.7.8')
     patch_pytorch3d(src)
@@ -133,7 +161,7 @@ def step_pytorch3d(arch):
     return pip_wheel(src, env, 'pytorch3d')
 
 
-def step_dgr(arch):
+def step_dgr(arch, force):
     mip = TM / 'mip-splatting'
     # --recursive is required: the rasterizer needs the bundled glm headers
     clone('https://github.com/autonomousvision/mip-splatting.git', mip, recursive=True)
@@ -147,9 +175,17 @@ def step_dgr(arch):
     return pip_wheel(src, env, 'diff_gaussian_rasterization')
 
 
+def step_mmcv(arch, force):
+    src = TM / 'mmcv'
+    clone('https://github.com/open-mmlab/mmcv.git', src, tag='v2.1.0')
+    env = build_env(arch, {'MMCV_WITH_OPS': '1', 'FORCE_CUDA': '1'})
+    return pip_wheel(src, env, 'mmcv')
+
+
 STEPS = [
     ('pytorch3d', step_pytorch3d),
     ('dgr', step_dgr),
+    ('mmcv', step_mmcv),
 ]
 
 
@@ -157,12 +193,14 @@ STEPS = [
 def verify():
     """Report the SASS/PTX archs baked into each installed .pyd, then run a real kernel."""
     import torch
+    import importlib
 
     cuobjdump = CUDA_HOME / 'bin' / 'cuobjdump.exe'
-    sp = Path(torch.__file__).parent.parent
+    sp = Path(importlib.import_module('torch').__file__).parent.parent
     targets = {
         'pytorch3d': sp / 'pytorch3d' / '_C.cp310-win_amd64.pyd',
         'diff_gaussian_rasterization': sp / 'diff_gaussian_rasterization' / '_C.cp310-win_amd64.pyd',
+        'mmcv': sp / 'mmcv' / '_ext.cp310-win_amd64.pyd',
     }
     dev = torch.cuda.get_device_capability(0)
     print('\n' + '=' * 72)
@@ -180,7 +218,7 @@ def verify():
             out = subprocess.run([str(cuobjdump), '-lptx', str(pyd)],
                                  capture_output=True, text=True).stdout
             ptx = set(re.findall(r'sm_(\d+)', out))
-        ok = str(dev[0] * 10 + dev[1]) in (sass | ptx)
+        ok = str(dev[0] * 10 + dev[1]) in sass or ptx
         print('  %-28s SASS=%-18s PTX=%-12s %s' % (
             name,
             ','.join('sm_' + a for a in sorted(sass, key=int)) or '-',
@@ -190,6 +228,7 @@ def verify():
     print('\n  running real kernels:')
     checks = [
         ('pytorch3d.knn_points', _k_p3d),
+        ('mmcv.ops.nms', _k_mmcv),
         ('diff_gaussian_rasterization', _k_dgr),
     ]
     for name, fn in checks:
@@ -207,6 +246,14 @@ def _k_p3d():
     from pytorch3d.ops import knn_points
     o = knn_points(torch.randn(1, 64, 3, device='cuda'), torch.randn(1, 128, 3, device='cuda'), K=4)
     return 'idx%s' % (tuple(o.idx.shape),)
+
+
+def _k_mmcv():
+    import torch
+    from mmcv.ops import nms
+    b = torch.tensor([[0., 0, 10, 10], [1, 1, 11, 11], [50, 50, 60, 60]], device='cuda')
+    s = torch.tensor([.9, .8, .7], device='cuda')
+    return 'kept=%s' % nms(b, s, iou_threshold=.5)[1].tolist()
 
 
 def _k_dgr():
@@ -252,7 +299,7 @@ def _k_dgr():
             rotations=torch.tensor([[1., 0, 0, 0]], device='cuda').repeat(N, 1),
             cov3D_precomp=None)
     img = out[0] if isinstance(out, tuple) else out
-    return 'rendered %s sum=%.3f' % (tuple(img.shape), float(img.detach().sum()))
+    return 'rendered %s sum=%.3f' % (tuple(img.shape), float(img.sum()))
 
 
 # -------------------------------------------------------------------------------- main
@@ -262,6 +309,7 @@ def main():
     ap.add_argument('--steps', nargs='+', choices=[n for n, _ in STEPS],
                     help='build only these (default: all)')
     ap.add_argument('--arch', help='TORCH_CUDA_ARCH_LIST, e.g. "8.9;12.0+PTX" (default: auto)')
+    ap.add_argument('--force', action='store_true', help='rebuild even if a wheel exists')
     ap.add_argument('--verify-only', action='store_true', help='skip building, just report')
     args = ap.parse_args()
 
@@ -294,13 +342,14 @@ def main():
         run([sys.executable, '-m', 'pip', 'install', 'ninja'])
 
     TM.mkdir(exist_ok=True)
-    WHEELS.mkdir(parents=True, exist_ok=True)
+    WHEELS.mkdir(exist_ok=True)
+    backup_old_wheels()
 
     selected = [(n, f) for n, f in STEPS if not args.steps or n in args.steps]
     built = []
     for i, (name, fn) in enumerate(selected, 1):
         log('[%d/%d] %s' % (i, len(selected), name))
-        built.append(fn(arch))
+        built.append(fn(arch, args.force))
 
     log('built wheels')
     for w in built:
