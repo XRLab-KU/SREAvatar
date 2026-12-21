@@ -243,6 +243,8 @@ python eval.py --gt gt.png --mask gt_mask.png --pred pred.png --pred_mask pred_m
 
 The four images have the same size and the masks are white on the person. `--save_path results.json` also writes the numbers to a file. To use the metrics from your own code, import `FA`, `FG` and `UFG` from `metric_fa.py`, `metric_fg.py` and `metric_ufg.py`.
 
+To reproduce the ExTalkBody numbers of the paper from the dataset and the trained avatars (test-time pose alignment of the body and the head, then these metrics), see [EVALUATION.md](EVALUATION.md).
+
 ## Citation
 
 ```

@@ -11,16 +11,18 @@ ExTalkBody is the benchmark introduced in the [SRE-Avatar paper](https://doi.org
 | Resolution | 1920 × 1080 |
 | Frame rate | 30 or 29.97 fps (one clip at 59.94 fps) |
 | Annotations | SMFLIX body–head parameters, per-frame camera, 2D whole-body keypoints, foreground masks, person and head boxes, eye and lip aperture, four facial-state frame sets |
-| Download size | about 1 GB (one zip) |
+| Download size | about 1 GB (dataset zip), plus 0.8 GB for the avatars of the paper (a second zip) |
 
 ## How to get it
 
-The dataset is given on request, as one password-protected zip.
+The dataset is given on request, as a password-protected zip. The 16 SRE-Avatar avatars of the paper come with it as a second zip.
 
 1. Open the [SRE-Avatar project page](https://xrlabku.webflow.io/papers/sreavatar) and fill in its [data request form](https://docs.google.com/forms/d/e/1FAIpQLSdwZG_veEWVN4mWRhkxEDHK9RGRF8EC__CsY1ikaa8gckK21w/viewform).
 2. The request is reviewed. The download link and the password are then sent to you by email.
-3. Download the zip and unzip it with the password. It unpacks to `ExTalkBody_v1.0/`.
+3. Download the two zips and unzip them with the password. They unpack to `ExTalkBody_v1.0/` and `ExTalkBody_v1.0_SREAvatars/`.
 4. Read `ExTalkBody_v1.0/README.md`. It describes every file and array, and is the reference for the dataset. This page is only a summary.
+
+`ExTalkBody_v1.0_SREAvatars/` holds one trained avatar per clip (`<clip_id>/snapshot_4.pth`), each made from frame 0 of its clip. With the dataset, they reproduce the ExTalkBody numbers of the paper: see [EVALUATION.md](EVALUATION.md).
 
 Please do not pass the link, the password or the data on to others. Ask them to fill in the form.
 
